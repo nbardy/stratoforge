@@ -1,0 +1,66 @@
+{
+  "symbol": "SPY",
+  "asof_date": "2026-03-17",
+  "spot": 668.86,
+  "objective": "hold_down",
+  "notes": [
+    "Bimodal short-horizon thesis template.",
+    "Mild up branch and large downside branch both matter."
+  ],
+  "branches": [
+    {
+      "label": "pop_6pct",
+      "horizon_days": 3,
+      "move_pct": 0.06,
+      "probability": 0.05
+    },
+    {
+      "label": "pop_4pct",
+      "horizon_days": 3,
+      "move_pct": 0.04,
+      "probability": 0.05
+    },
+    {
+      "label": "run_up_2pct",
+      "horizon_days": 3,
+      "move_pct": 0.02,
+      "probability": 0.35
+    },
+    {
+      "label": "dip_2pct",
+      "horizon_days": 3,
+      "move_pct": -0.02,
+      "probability": 0.30
+    },
+    {
+      "label": "drawdown_4pct",
+      "horizon_days": 3,
+      "move_pct": -0.04,
+      "probability": 0.15
+    },
+    {
+      "label": "drawdown_5pct",
+      "horizon_days": 3,
+      "move_pct": -0.05,
+      "probability": 0.05
+    },
+    {
+      "label": "drawdown_6pct",
+      "horizon_days": 3,
+      "move_pct": -0.06,
+      "probability": 0.05
+    }
+  ],
+  "constraints": {
+    "max_bid_ask_pct": 0.2,
+    "min_open_interest": 50,
+    "min_volume": 10,
+    "min_dte": 1,
+    "max_dte": 14,
+    "max_expiries_per_branch": 3,
+    "max_anchors_per_branch": 8,
+    "max_width_patterns_per_family": 6,
+    "max_term_patterns_per_family": 4,
+    "max_pre_score_candidates_per_family": 200
+  }
+}

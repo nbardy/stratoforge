@@ -1,0 +1,10 @@
+[project]
+name = "stratoforge"
+version = "0.1.0"
+description = "Strategy search engine for multi-leg option structures"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.4.2",
+    "scipy>=1.17.1",
+]
