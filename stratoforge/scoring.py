@@ -5,11 +5,11 @@ from datetime import date
 from statistics import mean, pstdev
 from typing import Any
 
-from option_pricing.black_scholes import option_price
-from option_pricing.calibrate import CalibrationResult, MarketQuote, calibrate_all
-from option_pricing.heston import HestonParams, heston_price
-from option_pricing.merton_jump import MJDParams, mjd_price
-from option_pricing.variance_gamma import VGParams, vg_price
+from stratoforge.pricing.black_scholes import option_price
+from stratoforge.pricing.calibrate import CalibrationResult, MarketQuote, calibrate_all
+from stratoforge.pricing.heston import HestonParams, heston_price
+from stratoforge.pricing.merton_jump import MJDParams, mjd_price
+from stratoforge.pricing.variance_gamma import VGParams, vg_price
 from stratoforge.domain.contracts import ChainIndex, OptionContract
 from stratoforge.domain.scenario_contract import ScenarioNode
 from stratoforge.domain.setup import PotentialLeg, PotentialSetup
