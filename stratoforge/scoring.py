@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date
+import math
 from statistics import mean, pstdev
 from typing import Any
 
+from stratoforge.pricing.bates import BatesParams, bates_price
 from stratoforge.pricing.black_scholes import option_price
 from stratoforge.pricing.calibrate import CalibrationResult, MarketQuote, calibrate_all
 from stratoforge.pricing.heston import HestonParams, heston_price
@@ -16,9 +18,60 @@ from stratoforge.domain.setup import PotentialLeg, PotentialSetup
 from stratoforge.domain.thesis import ThesisSchema
 from stratoforge.grammar import active_grammars, generate_candidate_universe
 from stratoforge.search.search_space import build_relevant_subchain, build_search_space
+from stratoforge.surface import SSVIFitResult, fit_power_law_ssvi, ssvi_implied_vol
 
 
 MIN_SIGMA = 0.05
+
+
+def _select_structural_models_for_consensus(
+    calibrations: dict[str, CalibrationResult],
+) -> tuple[str, ...]:
+    structural = {name: result for name, result in calibrations.items() if name in {"Bates", "Heston", "MJD", "VG"}}
+    if not structural:
+        return ()
+
+    best_rmse = min(result.rmse for result in structural.values())
+    rmse_cap = max(0.25, best_rmse * 4.0)
+    preferred_order = ("Bates", "Heston", "MJD", "VG")
+    return tuple(
+        name
+        for name in preferred_order
+        if name in structural and structural[name].rmse <= rmse_cap
+    )
+
+
+def _consensus_model_names(
+    model_values: dict[str, float],
+    *,
+    enabled_structural_models: tuple[str, ...],
+) -> tuple[str, ...]:
+    fallback_names = tuple(
+        name
+        for name in ("intrinsic_now", "linear_expiry_intrinsic", "mid_fallback")
+        if name in model_values
+    )
+    if fallback_names:
+        return fallback_names
+
+    selected: list[str] = []
+    if "SSVI" in model_values:
+        selected.append("SSVI")
+    for name in enabled_structural_models:
+        if name in model_values:
+            selected.append(name)
+
+    if not selected and "BS" in model_values:
+        selected.append("BS")
+
+    if not selected:
+        for name in ("Bates", "Heston", "MJD", "VG"):
+            if name in model_values:
+                selected.append(name)
+
+    if not selected:
+        return tuple(sorted(model_values.keys()))
+    return tuple(selected)
 
 
 def build_scenario_nodes(thesis: ThesisSchema) -> tuple[ScenarioNode, ...]:
@@ -129,6 +182,28 @@ def calibrate_model_suite(
     )
 
 
+def fit_surface_state(
+    chain_index: ChainIndex,
+    *,
+    symbol: str,
+    asof_date: date,
+    spot: float,
+    risk_free_rate: float,
+    dividend_yield: float = 0.0,
+) -> SSVIFitResult | None:
+    try:
+        return fit_power_law_ssvi(
+            chain_index,
+            symbol=symbol,
+            asof_date=asof_date,
+            spot=spot,
+            risk_free_rate=risk_free_rate,
+            dividend_yield=dividend_yield,
+        )
+    except Exception:
+        return None
+
+
 def _contract_id(expiry: date, strike: float, right: str) -> str:
     return f"{expiry.isoformat()}|{right.upper()}|{strike:g}"
 
@@ -160,11 +235,56 @@ def _scenario_sigma(contract: OptionContract, vol_shift: float) -> float | None:
     return max(MIN_SIGMA, contract.iv + vol_shift)
 
 
+def _surface_sigma(
+    contract: OptionContract,
+    *,
+    surface_fit: SSVIFitResult | None,
+    scenario_spot: float,
+    remaining_years: float,
+    risk_free_rate: float,
+    dividend_yield: float,
+    vol_shift: float,
+) -> float | None:
+    if surface_fit is None or remaining_years <= 0:
+        return None
+
+    slice_state = next(
+        (candidate for candidate in surface_fit.surface_state.slices if candidate.expiry == contract.expiry),
+        None,
+    )
+    if slice_state is None or slice_state.time_to_expiry <= 0:
+        return None
+
+    forward = scenario_spot * math.exp((risk_free_rate - dividend_yield) * remaining_years)
+    if forward <= 0 or contract.strike <= 0:
+        return None
+
+    theta_remaining = max(slice_state.theta * (remaining_years / slice_state.time_to_expiry), 1e-8)
+    log_moneyness = math.log(contract.strike / forward)
+    surface_iv = ssvi_implied_vol(
+        log_moneyness,
+        theta_remaining,
+        remaining_years,
+        surface_fit.surface_state.parameters,
+    )
+    return max(MIN_SIGMA, surface_iv + vol_shift)
+
+
 def _adjust_heston_params(
     params: HestonParams,
     *,
     scenario_sigma: float | None,
 ) -> HestonParams:
+    if scenario_sigma is None:
+        return params
+    return replace(params, v0=max(MIN_SIGMA**2, scenario_sigma**2))
+
+
+def _adjust_bates_params(
+    params: BatesParams,
+    *,
+    scenario_sigma: float | None,
+) -> BatesParams:
     if scenario_sigma is None:
         return params
     return replace(params, v0=max(MIN_SIGMA**2, scenario_sigma**2))
@@ -195,6 +315,7 @@ def _future_model_values_for_contract(
     risk_free_rate: float,
     dividend_yield: float,
     calibrations: dict[str, CalibrationResult],
+    surface_fit: SSVIFitResult | None,
 ) -> dict[str, float]:
     dte = _days_to_expiry(contract.expiry, asof_date)
     scenario_spot = spot_now * (1.0 + scenario.spot_move_pct)
@@ -216,19 +337,55 @@ def _future_model_values_for_contract(
         }
 
     remaining_years = max((dte - scenario.horizon_days) / 365.0, 1 / 365.0)
-    scenario_sigma = _scenario_sigma(contract, scenario.vol_shift)
+    surface_sigma = _surface_sigma(
+        contract,
+        surface_fit=surface_fit,
+        scenario_spot=scenario_spot,
+        remaining_years=remaining_years,
+        risk_free_rate=risk_free_rate,
+        dividend_yield=dividend_yield,
+        vol_shift=scenario.vol_shift,
+    )
+    scenario_sigma = surface_sigma or _scenario_sigma(contract, scenario.vol_shift)
     values: dict[str, float] = {}
 
-    if scenario_sigma is not None:
+    raw_sigma = _scenario_sigma(contract, scenario.vol_shift)
+    if raw_sigma is not None:
         values["BS"] = option_price(
             spot=scenario_spot,
             strike=contract.strike,
             time_to_expiry=remaining_years,
             risk_free_rate=risk_free_rate,
-            volatility=scenario_sigma,
+            volatility=raw_sigma,
             right=contract.right,
             dividend_yield=dividend_yield,
         )
+
+    if surface_sigma is not None:
+        values["SSVI"] = option_price(
+            spot=scenario_spot,
+            strike=contract.strike,
+            time_to_expiry=remaining_years,
+            risk_free_rate=risk_free_rate,
+            volatility=surface_sigma,
+            right=contract.right,
+            dividend_yield=dividend_yield,
+        )
+
+    bates_cal = calibrations.get("Bates")
+    if bates_cal is not None:
+        try:
+            values["Bates"] = bates_price(
+                scenario_spot,
+                contract.strike,
+                remaining_years,
+                risk_free_rate,
+                _adjust_bates_params(bates_cal.params, scenario_sigma=scenario_sigma),
+                contract.right,
+                dividend_yield,
+            )
+        except Exception:
+            pass
 
     heston_cal = calibrations.get("Heston")
     if heston_cal is not None:
@@ -290,6 +447,8 @@ def build_contract_scenario_tensor(
     risk_free_rate: float,
     dividend_yield: float = 0.0,
     calibrations: dict[str, CalibrationResult] | None = None,
+    surface_fit: SSVIFitResult | None = None,
+    enabled_structural_models: tuple[str, ...] = (),
 ) -> dict[str, dict[str, dict[str, Any]]]:
     model_suite = calibrations or {}
     tensor: dict[str, dict[str, dict[str, Any]]] = {}
@@ -307,9 +466,15 @@ def build_contract_scenario_tensor(
                 risk_free_rate=risk_free_rate,
                 dividend_yield=dividend_yield,
                 calibrations=model_suite,
+                surface_fit=surface_fit,
             )
-            consensus_value = mean(model_values.values())
-            dispersion = pstdev(model_values.values()) if len(model_values) > 1 else 0.0
+            consensus_names = _consensus_model_names(
+                model_values,
+                enabled_structural_models=enabled_structural_models,
+            )
+            consensus_series = [model_values[name] for name in consensus_names]
+            consensus_value = mean(consensus_series)
+            dispersion = pstdev(consensus_series) if len(consensus_series) > 1 else 0.0
 
             dte = _days_to_expiry(contract.expiry, asof_date)
             scenario_spot = spot_now * (1.0 + scenario.spot_move_pct)
@@ -333,7 +498,7 @@ def build_contract_scenario_tensor(
                 "pnl_from_mid": round((consensus_value - contract.mid) * contract.multiplier, 4),
                 "model_dispersion": round(dispersion, 6),
                 "model_dispersion_per_contract": round(dispersion * contract.multiplier, 4),
-                "models_used": sorted(model_values.keys()),
+                "models_used": list(consensus_names),
                 "model_values": {
                     name: round(value, 6)
                     for name, value in sorted(model_values.items())
@@ -521,6 +686,19 @@ def run_scored_stratoforge(
         if use_calibrations
         else {}
     )
+    surface_fit = (
+        fit_surface_state(
+            relevant_chain,
+            symbol=thesis.symbol,
+            asof_date=thesis.asof_date,
+            spot=thesis.spot,
+            risk_free_rate=risk_free_rate,
+            dividend_yield=dividend_yield,
+        )
+        if use_calibrations
+        else None
+    )
+    enabled_structural_models = _select_structural_models_for_consensus(calibrations)
     contract_tensor = build_contract_scenario_tensor(
         relevant_chain,
         scenarios=scenarios,
@@ -529,6 +707,8 @@ def run_scored_stratoforge(
         risk_free_rate=risk_free_rate,
         dividend_yield=dividend_yield,
         calibrations=calibrations,
+        surface_fit=surface_fit,
+        enabled_structural_models=enabled_structural_models,
     )
     ranked = score_candidate_universe(
         candidates,
@@ -562,9 +742,24 @@ def run_scored_stratoforge(
                 "rmse": result.rmse,
                 "max_error": result.max_error,
                 "n_quotes": result.n_quotes,
+                "used_in_consensus": name in enabled_structural_models,
             }
             for name, result in calibrations.items()
         },
+        "surface_summary": (
+            {
+                "model": "SSVI",
+                "quote_count": surface_fit.quote_count,
+                "rmse_total_variance": surface_fit.rmse_total_variance,
+                "rmse_iv": surface_fit.rmse_iv,
+                "max_abs_iv_error": surface_fit.max_abs_iv_error,
+                "success": surface_fit.success,
+                "passed_basic_arb_checks": surface_fit.arbitrage_report.passed,
+                "parameters": surface_fit.surface_state.parameters.to_dict(),
+            }
+            if surface_fit is not None
+            else None
+        ),
         "contract_tensor_contract_count": len(contract_tensor),
         "ranked_candidates": ranked,
     }

@@ -24,8 +24,9 @@ import os
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import least_squares, minimize
 
+from .bates import BatesParams, bates_price
 from .black_scholes import option_price
 from .heston import HestonParams, heston_price
 from .merton_jump import MJDParams, mjd_price
@@ -35,7 +36,7 @@ from .variance_gamma import VGParams, vg_price
 @dataclass(frozen=True)
 class CalibrationResult:
     """Result of fitting model params to market quotes."""
-    params: HestonParams | VGParams | MJDParams
+    params: HestonParams | VGParams | MJDParams | BatesParams
     rmse: float
     max_error: float
     per_strike_errors: list[dict]
@@ -70,6 +71,17 @@ def _pricing_errors(
     for mp, mkt, w in zip(model_prices, market_prices, weights):
         total += w * (mp - mkt) ** 2
     return total
+
+
+def _weighted_price_residuals(
+    model_prices: list[float],
+    market_prices: list[float],
+    weights: list[float],
+) -> np.ndarray:
+    return np.array(
+        [math.sqrt(w) * (mp - mkt) for mp, mkt, w in zip(model_prices, market_prices, weights)],
+        dtype=float,
+    )
 
 
 def calibrate_heston(
@@ -255,17 +267,108 @@ def calibrate_mjd(
     )
 
 
+def calibrate_bates(
+    spot: float,
+    r: float,
+    quotes: list[MarketQuote],
+    dividend_yield: float = 0.0,
+) -> CalibrationResult:
+    """Fit Bates params with least-squares on weighted price residuals."""
+    market_prices = [q.market_price for q in quotes]
+    weights = [q.weight for q in quotes]
+
+    def residuals(x: np.ndarray) -> np.ndarray:
+        v0, theta, kappa, xi, rho, lam, mu_j, sigma_j = x
+        params = BatesParams(
+            v0=v0,
+            theta=theta,
+            kappa=kappa,
+            xi=xi,
+            rho=rho,
+            lam=lam,
+            mu_j=mu_j,
+            sigma_j=sigma_j,
+        )
+        model_prices: list[float] = []
+        for q in quotes:
+            try:
+                model_prices.append(
+                    bates_price(spot, q.strike, q.T, r, params, q.right, dividend_yield)
+                )
+            except Exception:
+                return np.full(len(quotes), 1e5, dtype=float)
+        return _weighted_price_residuals(model_prices, market_prices, weights)
+
+    atm_iv = max(q.market_price for q in quotes) / spot
+    x0 = np.array([
+        atm_iv**2,
+        atm_iv**2 * 0.75,
+        2.0,
+        0.5,
+        -0.5,
+        0.75,
+        -0.05,
+        0.12,
+    ])
+    lower_bounds = np.array([0.01, 0.01, 0.1, 0.01, -0.99, 0.0, -0.5, 0.01])
+    upper_bounds = np.array([10.0, 10.0, 20.0, 3.0, 0.0, 10.0, 0.1, 1.0])
+    x0 = np.clip(x0, lower_bounds + 1e-8, upper_bounds - 1e-8)
+
+    result = least_squares(
+        residuals,
+        x0,
+        bounds=(lower_bounds, upper_bounds),
+        method="trf",
+        loss="soft_l1",
+        f_scale=0.25,
+        max_nfev=150,
+    )
+
+    fitted = BatesParams(
+        v0=result.x[0],
+        theta=result.x[1],
+        kappa=result.x[2],
+        xi=result.x[3],
+        rho=result.x[4],
+        lam=result.x[5],
+        mu_j=result.x[6],
+        sigma_j=result.x[7],
+    )
+
+    errors = []
+    for q in quotes:
+        mp = bates_price(spot, q.strike, q.T, r, fitted, q.right, dividend_yield)
+        errors.append({
+            "strike": q.strike, "T": round(q.T, 4), "right": q.right,
+            "market": round(q.market_price, 4), "model": round(mp, 4),
+            "error": round(mp - q.market_price, 4),
+        })
+
+    abs_errors = [abs(e["error"]) for e in errors]
+    rmse = math.sqrt(sum(e**2 for e in abs_errors) / len(abs_errors))
+
+    return CalibrationResult(
+        params=fitted,
+        rmse=round(rmse, 4),
+        max_error=round(max(abs_errors), 4),
+        per_strike_errors=errors,
+        n_quotes=len(quotes),
+        model="Bates",
+    )
+
+
 def calibrate_all(
     spot: float,
     r: float,
     quotes: list[MarketQuote],
     dividend_yield: float = 0.0,
 ) -> dict[str, CalibrationResult]:
-    """Calibrate all three models and return results keyed by model name."""
+    """Calibrate all supported structural models and return results keyed by model name."""
     tasks = [
         ("Heston", calibrate_heston),
         ("VG", calibrate_vg),
         ("MJD", calibrate_mjd),
+        ("Bates", calibrate_bates),
     ]
     if len(tasks) <= 1:
         return {

@@ -1,5 +1,6 @@
 """Reusable option pricing library for quotes, models, and exit proposals."""
 
+from .bates import BatesParams, bates_call, bates_price, bates_put
 from .black_scholes import (
     bs_call,
     bs_delta_call,
@@ -52,12 +53,16 @@ from .weekly import (
 __all__ = [
     "TICK_SIZE",
     "CoverBucket",
+    "BatesParams",
     "HestonParams",
     "LimitPriceResult",
     "MJDParams",
     "OptionContractSpec",
     "OptionMarketSnapshot",
     "VGParams",
+    "bates_call",
+    "bates_price",
+    "bates_put",
     "bs_call",
     "bs_delta_call",
     "bs_delta_put",
