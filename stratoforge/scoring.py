@@ -22,6 +22,7 @@ from stratoforge.surface import SSVIFitResult, fit_power_law_ssvi, ssvi_implied_
 
 
 MIN_SIGMA = 0.05
+MIN_CONSENSUS_RMSE = 0.05
 
 
 def _select_structural_models_for_consensus(
@@ -72,6 +73,61 @@ def _consensus_model_names(
     if not selected:
         return tuple(sorted(model_values.keys()))
     return tuple(selected)
+
+
+def _consensus_model_weights(
+    model_values: dict[str, float],
+    *,
+    enabled_structural_models: tuple[str, ...],
+    calibrations: dict[str, CalibrationResult],
+) -> tuple[tuple[str, ...], tuple[float, ...]]:
+    names = _consensus_model_names(
+        model_values,
+        enabled_structural_models=enabled_structural_models,
+    )
+    if not names:
+        return (), ()
+
+    fallback_names = tuple(
+        name
+        for name in ("intrinsic_now", "linear_expiry_intrinsic", "mid_fallback")
+        if name in names
+    )
+    if fallback_names:
+        return fallback_names, tuple(1.0 for _ in fallback_names)
+
+    weights: list[float] = []
+    ordered_names: list[str] = []
+    for name in names:
+        if name == "SSVI":
+            ordered_names.append(name)
+            weights.append(1.0)
+            continue
+        calibration = calibrations.get(name)
+        if calibration is None:
+            if name in model_values:
+                ordered_names.append(name)
+                weights.append(1.0)
+            continue
+        ordered_names.append(name)
+        weights.append(1.0 / max(calibration.rmse, MIN_CONSENSUS_RMSE))
+
+    if ordered_names:
+        return tuple(ordered_names), tuple(weights)
+
+    if "BS" in model_values:
+        return ("BS",), (1.0,)
+
+    return names, tuple(1.0 for _ in names)
+
+
+def _weighted_mean(values: dict[str, float], names: tuple[str, ...], weights: tuple[float, ...]) -> float:
+    if not names:
+        raise ValueError("Cannot compute a consensus value without at least one model.")
+    total_weight = sum(weights)
+    if total_weight <= 0:
+        return mean(values[name] for name in names)
+    return sum(values[name] * weight for name, weight in zip(names, weights, strict=False)) / total_weight
 
 
 def build_scenario_nodes(thesis: ThesisSchema) -> tuple[ScenarioNode, ...]:
@@ -470,12 +526,13 @@ def build_contract_scenario_tensor(
                 calibrations=model_suite,
                 surface_fit=surface_fit,
             )
-            consensus_names = _consensus_model_names(
+            consensus_names, consensus_weights = _consensus_model_weights(
                 model_values,
                 enabled_structural_models=enabled_structural_models,
+                calibrations=model_suite,
             )
+            consensus_value = _weighted_mean(model_values, consensus_names, consensus_weights)
             consensus_series = [model_values[name] for name in consensus_names]
-            consensus_value = mean(consensus_series)
             dispersion = pstdev(consensus_series) if len(consensus_series) > 1 else 0.0
 
             dte = _days_to_expiry(contract.expiry, asof_date)
@@ -501,6 +558,10 @@ def build_contract_scenario_tensor(
                 "model_dispersion": round(dispersion, 6),
                 "model_dispersion_per_contract": round(dispersion * contract.multiplier, 4),
                 "models_used": list(consensus_names),
+                "model_weights": {
+                    name: round(weight, 6)
+                    for name, weight in zip(consensus_names, consensus_weights, strict=False)
+                },
                 "model_values": {
                     name: round(value, 6)
                     for name, value in sorted(model_values.items())
@@ -777,7 +838,7 @@ def run_scored_stratoforge(
             "structural_models_used_in_consensus": list(enabled_structural_models),
             "structural_models_ranked_by_fit": ranked_models_by_fit,
             "consensus_rule": (
-                "Use SSVI plus the enabled structural models ranked by fit; "
+                "Use SSVI plus fit-weighted structural models with inverse-RMSE weights; "
                 "fall back to BS if no structural model is enabled; "
                 "fall back to intrinsic or mid for expiry/path edge cases."
             ),
