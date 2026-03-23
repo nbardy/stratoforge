@@ -22,6 +22,7 @@ class CalibrationCacheKey:
     """Stable key for a calibration result."""
 
     model: str
+    scope_id: str
     spot: float
     risk_free_rate: float
     dividend_yield: float
@@ -29,7 +30,7 @@ class CalibrationCacheKey:
 
     def cache_id(self) -> str:
         return (
-            f"{self.model}|spot={_format_float(self.spot)}|"
+            f"{self.model}|scope={self.scope_id}|spot={_format_float(self.spot)}|"
             f"r={_format_float(self.risk_free_rate)}|"
             f"q={_format_float(self.dividend_yield)}|"
             f"quotes={self.quote_slice_hash}"
@@ -38,6 +39,7 @@ class CalibrationCacheKey:
     def to_dict(self) -> dict[str, Any]:
         return {
             "model": self.model,
+            "scope_id": self.scope_id,
             "spot": self.spot,
             "risk_free_rate": self.risk_free_rate,
             "dividend_yield": self.dividend_yield,
@@ -69,6 +71,7 @@ class CalibrationCacheEntry:
         key_payload = payload["key"]
         key = CalibrationCacheKey(
             model=str(key_payload["model"]),
+            scope_id=str(key_payload.get("scope_id", "")),
             spot=float(key_payload["spot"]),
             risk_free_rate=float(key_payload["risk_free_rate"]),
             dividend_yield=float(key_payload["dividend_yield"]),
@@ -142,6 +145,7 @@ def quote_slice_hash(quotes: Sequence[Any]) -> str:
 def build_calibration_key(
     *,
     model: str,
+    scope_id: str = "",
     spot: float,
     risk_free_rate: float,
     dividend_yield: float,
@@ -149,6 +153,7 @@ def build_calibration_key(
 ) -> CalibrationCacheKey:
     return CalibrationCacheKey(
         model=model,
+        scope_id=scope_id,
         spot=float(spot),
         risk_free_rate=float(risk_free_rate),
         dividend_yield=float(dividend_yield),
@@ -243,6 +248,7 @@ class CalibrationCache:
         self,
         *,
         model: str,
+        scope_id: str = "",
         spot: float,
         risk_free_rate: float,
         dividend_yield: float,
@@ -250,6 +256,7 @@ class CalibrationCache:
     ) -> CalibrationCacheKey:
         return build_calibration_key(
             model=model,
+            scope_id=scope_id,
             spot=spot,
             risk_free_rate=risk_free_rate,
             dividend_yield=dividend_yield,
@@ -262,11 +269,11 @@ class CalibrationCache:
     def get(self, key: CalibrationCacheKey) -> CalibrationCacheEntry | None:
         return self._entries.get(key.cache_id())
 
-    def latest_for_model(self, model: str) -> CalibrationCacheEntry | None:
+    def latest_for_model(self, model: str, *, scope_id: str | None = None) -> CalibrationCacheEntry | None:
         candidates = [
             entry
             for entry in self._entries.values()
-            if entry.key.model == model
+            if entry.key.model == model and (scope_id is None or entry.key.scope_id == scope_id)
         ]
         if not candidates:
             return None

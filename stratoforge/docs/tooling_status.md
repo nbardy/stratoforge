@@ -20,7 +20,7 @@ is kept only as a compatibility wrapper.
 4. calibrate structural models
 5. gate structural models by fit quality
 6. build contract-scenario tensor
-7. enumerate and score candidate structures
+7. enumerate and score candidate structures with penalty-adjusted `score`
 8. write scored JSON + markdown summary
 
 ## Current Model Policy
@@ -39,11 +39,14 @@ The scored output reports:
 - `model_policy`
 - per-scenario `models_used`
 - per-scenario `model_values`
+- candidate `score`
+- penalty components used by the scorer
 
 ## Current Speed Policy
 
 - reuse calibration cache when the quote slice matches
-- warm start from the latest cached fit of the same model when it does not
+- warm start from the latest cached fit of the same model within the same asset scope when it does not
+- `Bates` production calibration currently uses `linear` loss
 - keep the current `quad()` Heston/Bates paths as the reference implementation
 - keep the fixed-grid Heston/Bates paths alongside the reference paths until parity is proven at calibration and end-to-end levels
 

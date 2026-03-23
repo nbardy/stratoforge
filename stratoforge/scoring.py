@@ -168,6 +168,7 @@ def calibrate_model_suite(
     *,
     asof_date: date,
     spot: float,
+    scope_id: str = "",
     risk_free_rate: float,
     dividend_yield: float = 0.0,
 ) -> dict[str, CalibrationResult]:
@@ -179,6 +180,7 @@ def calibrate_model_suite(
         r=risk_free_rate,
         quotes=quotes,
         dividend_yield=dividend_yield,
+        scope_id=scope_id,
     )
 
 
@@ -606,11 +608,20 @@ def score_candidate_universe(
 
         max_loss = abs(min(scenario_pnls.values()))
         capital_at_risk = _capital_at_risk(candidate, scenario_pnls)
-        model_uncertainty_penalty = sum(
+        model_dispersion_penalty = sum(
             scenario.probability * scenario_dispersion[scenario.label]
             for scenario in scenarios
         )
-        score = expected_value - _assignment_penalty(candidate)
+        assignment_penalty = _assignment_penalty(candidate)
+        slippage_penalty = 0.0
+        concentration_penalty = 0.0
+        score = (
+            expected_value
+            - slippage_penalty
+            - assignment_penalty
+            - model_dispersion_penalty
+            - concentration_penalty
+        )
 
         results.append({
             "family": candidate.family,
@@ -639,12 +650,17 @@ def score_candidate_universe(
             "probability_of_loss": round(probability_of_loss, 6),
             "probability_of_profit": round(probability_of_profit, 6),
             "expected_shortfall": round(expected_shortfall, 2),
-            "model_uncertainty_penalty": round(model_uncertainty_penalty, 2),
+            "assignment_penalty": round(assignment_penalty, 2),
+            "slippage_penalty": round(slippage_penalty, 2),
+            "model_dispersion_penalty": round(model_dispersion_penalty, 2),
+            "model_uncertainty_penalty": round(model_dispersion_penalty, 2),
+            "concentration_penalty": round(concentration_penalty, 2),
             "score": round(score, 2),
         })
 
     results.sort(
         key=lambda item: (
+            item["score"],
             item["expected_value"],
             item["return_on_capital"],
             -item["probability_of_loss"],
@@ -680,6 +696,7 @@ def run_scored_stratoforge(
             relevant_chain,
             asof_date=thesis.asof_date,
             spot=thesis.spot,
+            scope_id=thesis.symbol,
             risk_free_rate=risk_free_rate,
             dividend_yield=dividend_yield,
         )

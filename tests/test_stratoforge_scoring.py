@@ -28,7 +28,7 @@ class StratoforgeScoringTests(unittest.TestCase):
         self.assertAlmostEqual(scenarios[0].probability, 2.0 / 3.0, places=6)
         self.assertAlmostEqual(scenarios[1].probability, 1.0 / 3.0, places=6)
 
-    def test_score_candidate_universe_ranks_by_expected_value(self) -> None:
+    def test_score_candidate_universe_ranks_by_score_including_penalties(self) -> None:
         expiry = date(2026, 4, 17)
         candidate_a = PotentialSetup(
             family="long_put",
@@ -51,36 +51,54 @@ class StratoforgeScoringTests(unittest.TestCase):
             legs=(PotentialLeg(action="BUY", right="P", expiry=expiry, strike=95.0, qty=1),),
             entry_style="debit",
             path_model_required="terminal",
-            assignment_risk="low",
+            assignment_risk="high",
             canonical_id="b",
             estimated_net_debit=40.0,
             anchor_source="spot",
             anchor_label="spot",
             anchor_price=100.0,
         )
+        candidate_c = PotentialSetup(
+            family="long_put",
+            kernel="single_option",
+            name="C",
+            legs=(PotentialLeg(action="BUY", right="P", expiry=expiry, strike=90.0, qty=1),),
+            entry_style="debit",
+            path_model_required="terminal",
+            assignment_risk="low",
+            canonical_id="c",
+            estimated_net_debit=30.0,
+            anchor_source="spot",
+            anchor_label="spot",
+            anchor_price=100.0,
+        )
         scenarios = (
-            ScenarioNode(label="down", horizon_days=5, probability=0.8, spot_move_pct=-0.1),
-            ScenarioNode(label="up", horizon_days=5, probability=0.2, spot_move_pct=0.02),
+            ScenarioNode(label="base", horizon_days=5, probability=1.0, spot_move_pct=0.0),
         )
         tensor = {
             "2026-04-17|P|100": {
-                "down": {"pnl_from_mid": 100.0, "model_dispersion_per_contract": 0.0, "models_used": ["BS"]},
-                "up": {"pnl_from_mid": -10.0, "model_dispersion_per_contract": 0.0, "models_used": ["BS"]},
+                "base": {"pnl_from_mid": 10.0, "model_dispersion_per_contract": 0.0, "models_used": ["BS"]},
             },
             "2026-04-17|P|95": {
-                "down": {"pnl_from_mid": 60.0, "model_dispersion_per_contract": 0.0, "models_used": ["BS"]},
-                "up": {"pnl_from_mid": 10.0, "model_dispersion_per_contract": 0.0, "models_used": ["BS"]},
+                "base": {"pnl_from_mid": 12.0, "model_dispersion_per_contract": 0.0, "models_used": ["BS"]},
+            },
+            "2026-04-17|P|90": {
+                "base": {"pnl_from_mid": 11.0, "model_dispersion_per_contract": 15.0, "models_used": ["BS"]},
             },
         }
 
         ranked = score_candidate_universe(
-            [candidate_a, candidate_b],
+            [candidate_a, candidate_b, candidate_c],
             contract_tensor=tensor,
             scenarios=scenarios,
         )
 
         self.assertEqual(ranked[0]["name"], "A")
-        self.assertGreater(ranked[0]["expected_value"], ranked[1]["expected_value"])
+        self.assertEqual(ranked[1]["name"], "C")
+        self.assertEqual(ranked[2]["name"], "B")
+        self.assertGreater(ranked[0]["score"], ranked[1]["score"])
+        self.assertGreater(ranked[0]["score"], ranked[2]["score"])
+        self.assertGreater(ranked[2]["expected_value"], ranked[0]["expected_value"])
 
 
 if __name__ == "__main__":

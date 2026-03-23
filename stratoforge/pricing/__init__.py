@@ -54,17 +54,36 @@ from .models import (
 from .probe import build_probe_trades, price_option_probe
 from .simulation import mc_option_pnl
 from .variance_gamma import VGParams, vg_call, vg_price, vg_put
-from .weekly import (
-    CoverBucket,
-    covered_buckets_for_strike,
-    fetch_weekly_candidates,
-    load_cover_inventory,
-    nearest_weekly_expiry,
-    project_weekly_candidate_scenario,
-    probe_steps_for_price,
-    realized_volatility,
-    safe_cover_quantity,
-)
+
+try:
+    from .weekly import (
+        CoverBucket,
+        covered_buckets_for_strike,
+        fetch_weekly_candidates,
+        load_cover_inventory,
+        nearest_weekly_expiry,
+        project_weekly_candidate_scenario,
+        probe_steps_for_price,
+        realized_volatility,
+        safe_cover_quantity,
+    )
+except ModuleNotFoundError as exc:
+    if exc.name != "pandas":
+        raise
+
+    CoverBucket = object  # type: ignore[assignment]
+
+    def _missing_weekly(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise ImportError("pandas is required for stratoforge.pricing.weekly helpers")
+
+    covered_buckets_for_strike = _missing_weekly
+    fetch_weekly_candidates = _missing_weekly
+    load_cover_inventory = _missing_weekly
+    nearest_weekly_expiry = _missing_weekly
+    project_weekly_candidate_scenario = _missing_weekly
+    probe_steps_for_price = _missing_weekly
+    realized_volatility = _missing_weekly
+    safe_cover_quantity = _missing_weekly
 
 __all__ = [
     "TICK_SIZE",

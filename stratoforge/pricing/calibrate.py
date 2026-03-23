@@ -410,8 +410,8 @@ def calibrate_bates(
         x0,
         bounds=(lower_bounds, upper_bounds),
         method="trf",
-        loss="soft_l1",
-        f_scale=0.25,
+        loss="linear",
+        f_scale=1.0,
         max_nfev=150,
     )
 
@@ -453,6 +453,7 @@ def calibrate_all(
     r: float,
     quotes: list[MarketQuote],
     dividend_yield: float = 0.0,
+    scope_id: str = "",
     cache_path: str | Path | None = DEFAULT_CACHE_PATH,
     use_cache: bool = True,
 ) -> dict[str, CalibrationResult]:
@@ -473,6 +474,7 @@ def calibrate_all(
         cache_key = (
             cache.make_key(
                 model=name,
+                scope_id=scope_id,
                 spot=spot,
                 risk_free_rate=r,
                 dividend_yield=dividend_yield,
@@ -486,7 +488,7 @@ def calibrate_all(
             if cached_entry is not None:
                 results[name] = _result_from_cache_entry(cached_entry)
                 continue
-            warm_entry = cache.latest_for_model(name)
+            warm_entry = cache.latest_for_model(name, scope_id=scope_id)
             initial_params = warm_entry.params if warm_entry is not None else None
         else:
             initial_params = None

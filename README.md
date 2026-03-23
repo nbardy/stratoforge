@@ -28,6 +28,8 @@ This writes scored analysis artifacts under `analysis/{YYYY-MM-DD}/` and returns
 - `model_policy`
 - ranked candidates with scenario breakdowns
 
+Ranking uses a penalty-adjusted `score`, not EV alone.
+
 The legacy wrapper remains available:
 
 ```bash
@@ -66,6 +68,7 @@ See `docs/` for the full spec, strategy taxonomy, and design goals.
 ## Performance Notes
 
 - Calibration is cached and warm-started across repeated runs on the same chain slice.
+- Bates production calibration uses `linear` loss.
 - Fixed-grid `Heston` and `Bates` pricers exist alongside the reference `quad()` implementations.
 - Fixed-grid paths are benchmarked, but are not the default live forecast path unless explicitly enabled by the caller.
 
