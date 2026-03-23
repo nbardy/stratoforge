@@ -12,6 +12,12 @@ The older:
 
 is kept only as a compatibility wrapper.
 
+The raw scan-only helper:
+
+- `custom_scripts/scan_strategy_universe.py`
+
+is for debugging or search-space inspection only. It is not the default decision path.
+
 ## Current Default Scored Flow
 
 1. load thesis
@@ -59,6 +65,13 @@ Available benchmark scripts:
 - `custom_scripts/benchmark_bates_subset_sensitivity.py`
 - `custom_scripts/benchmark_bates_calibration.py`
 - `custom_scripts/benchmark_fixed_grid_pricers.py`
+- `custom_scripts/benchmark_stratoforge_model_gating_holdout.py`
+
+Supporting validation tests/artifacts:
+
+- `tests/test_fixed_grid_stress.py`
+- `analysis/2026-03-23/spy_model_gating_holdout.md`
+- `analysis/2026-03-23/fixed_grid_stress_validation.md`
 
 ## Current Recommendation
 

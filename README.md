@@ -36,6 +36,14 @@ The legacy wrapper remains available:
 uv run python custom_scripts/score_strategy_universe.py --thesis ... --chain ...
 ```
 
+Raw scan-only debugging remains available:
+
+```bash
+uv run python custom_scripts/scan_strategy_universe.py --thesis ... --chain ...
+```
+
+Use that only when you explicitly want an unranked candidate universe.
+
 ## How it works
 
 1. Define a thesis: directional view, scenario branches with probabilities, and constraint rules
