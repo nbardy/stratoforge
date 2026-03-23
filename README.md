@@ -2,7 +2,37 @@
 
 Strategy search engine for multi-leg option structures.
 
-Stratoforge takes a macro thesis (objective, scenario branches, probability weights) and generates, scores, and ranks candidate option strategies across the full structure space.
+Stratoforge takes a macro thesis with scenario branches, turns it into a constrained options search space, prices candidates under scenario tensors, and returns scored/ranked structures.
+
+## Current Model Stack
+
+- `SSVI` for the canonical surface state
+- `Bates` as the primary structural repricer
+- `Heston` as the structural fallback
+- `BS` as the fallback / sanity anchor
+
+Model usage is fit-gated at runtime. Weak-fit models are excluded from consensus rather than averaged in blindly.
+
+## Canonical Flow
+
+When used from `ikbr_trader`, the canonical entrypoint is the parent-repo runner:
+
+```bash
+uv run python custom_scripts/run_stratoforge.py --thesis ... --chain ...
+```
+
+This writes scored analysis artifacts under `analysis/{YYYY-MM-DD}/` and returns:
+
+- `surface_summary`
+- `calibration_summary`
+- `model_policy`
+- ranked candidates with scenario breakdowns
+
+The legacy wrapper remains available:
+
+```bash
+uv run python custom_scripts/score_strategy_universe.py --thesis ... --chain ...
+```
 
 ## How it works
 
@@ -13,13 +43,13 @@ Stratoforge takes a macro thesis (objective, scenario branches, probability weig
 
 ## Architecture
 
-```
-domain/      Canonical types: contracts, theses, scenarios, setups
-grammar/     Strategy grammar models, family registry, and enumeration
-search/      Search space builders, validators, canonicalization
-scoring.py   Scenario tensor scoring with multi-model pricing
-reporting/   Analysis output writers
-```
+- `domain/` — Canonical thesis, contract, scenario, and setup types
+- `grammar/` — Strategy topology definitions and enumeration
+- `search/` — Search-space building, validation, canonicalization
+- `surface/` — `SSVI` surface fitting and arbitrage checks
+- `pricing/` — `BS`, `Heston`, `Bates`, `VG`, `MJD`, calibration, cache, fast paths
+- `scoring.py` — Scenario tensor construction and candidate ranking
+- `reporting/` — Analysis output writers
 
 ## Usage
 
@@ -33,9 +63,17 @@ results = run_scored_stratoforge(thesis, chain_index, calibration)
 
 See `docs/` for the full spec, strategy taxonomy, and design goals.
 
+## Performance Notes
+
+- Calibration is cached and warm-started across repeated runs on the same chain slice.
+- Fixed-grid `Heston` and `Bates` pricers exist alongside the reference `quad()` implementations.
+- Fixed-grid paths are benchmarked, but are not the default live forecast path unless explicitly enabled by the caller.
+
+See [tooling_status.md](stratoforge/docs/tooling_status.md) for the current production recommendation.
+
 ## Dependencies
 
-Stratoforge depends on an `option_pricing` package for model-based pricing (Black-Scholes, Heston, Variance Gamma, Merton Jump Diffusion). When used as a submodule of [FinAgent](https://github.com/nbardy/finagent), this is provided by the parent repo.
+Stratoforge depends on a pricing stack for `BS`, `Heston`, `Bates`, `VG`, and `MJD`. When used as a submodule of `ikbr_trader` / FinAgent, the parent repo provides the chain ingestion, calibration runners, and analysis entrypoints.
 
 ## Install
 
