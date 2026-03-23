@@ -11,7 +11,7 @@ Stratoforge takes a macro thesis with scenario branches, turns it into a constra
 - `Heston` as the structural fallback
 - `BS` as the fallback / sanity anchor
 
-Model usage is fit-gated at runtime. Weak-fit models are excluded from consensus rather than averaged in blindly.
+Model usage is fit-gated at runtime. The live decision path is `Bates` first, then `Heston`, then `BS`; weaker models are still exposed in diagnostics, but are not averaged into the default ranker.
 
 ## Canonical Flow
 
@@ -70,7 +70,7 @@ See `docs/` for the full spec, strategy taxonomy, and design goals.
 - Calibration is cached and warm-started across repeated runs on the same chain slice.
 - Bates production calibration uses `linear` loss.
 - Fixed-grid `Heston` and `Bates` pricers exist alongside the reference `quad()` implementations.
-- Fixed-grid paths are benchmarked, but are not the default live forecast path unless explicitly enabled by the caller.
+- Fixed-grid `Heston` and `Bates` are active in the live scorer after stress validation cleared them for the supported short/medium maturity grid.
 
 See [tooling_status.md](stratoforge/docs/tooling_status.md) for the current production recommendation.
 

@@ -109,7 +109,7 @@ class StratoforgeScoringTests(unittest.TestCase):
         self.assertGreater(ranked[0]["score"], ranked[2]["score"])
         self.assertGreater(ranked[2]["expected_value"], ranked[0]["expected_value"])
 
-    def test_consensus_weights_are_inverse_rmse_for_structural_models(self) -> None:
+    def test_consensus_weights_prefer_bates_as_single_decision_model(self) -> None:
         model_values = {
             "Bates": 140.0,
             "Heston": 40.0,
@@ -139,11 +139,8 @@ class StratoforgeScoringTests(unittest.TestCase):
             calibrations=calibrations,
         )
 
-        self.assertEqual(names, ("Bates", "Heston"))
-        self.assertAlmostEqual(weights[0], 20.0, places=6)
-        self.assertAlmostEqual(weights[1], 5.0, places=6)
-        weighted_value = sum(model_values[name] * weight for name, weight in zip(names, weights, strict=False)) / sum(weights)
-        self.assertAlmostEqual(weighted_value, 120.0, places=6)
+        self.assertEqual(names, ("Bates",))
+        self.assertEqual(weights, (1.0,))
 
     def test_consensus_weights_preserve_fallback_behavior(self) -> None:
         model_values = {
@@ -160,7 +157,32 @@ class StratoforgeScoringTests(unittest.TestCase):
         self.assertEqual(names, ("intrinsic_now",))
         self.assertEqual(weights, (1.0,))
 
-    def test_contract_tensor_uses_weighted_consensus_and_exposes_weights(self) -> None:
+    def test_consensus_weights_fall_back_to_heston_when_bates_missing(self) -> None:
+        model_values = {
+            "Heston": 40.0,
+            "SSVI": 99.0,
+        }
+        calibrations = {
+            "Heston": CalibrationResult(
+                params=HestonParams(v0=0.04, theta=0.05, kappa=3.0, xi=0.35, rho=-0.6),
+                rmse=0.20,
+                max_error=0.0,
+                per_strike_errors=[],
+                n_quotes=1,
+                model="Heston",
+            ),
+        }
+
+        names, weights = _consensus_model_weights(
+            model_values,
+            enabled_structural_models=("Heston",),
+            calibrations=calibrations,
+        )
+
+        self.assertEqual(names, ("Heston",))
+        self.assertEqual(weights, (1.0,))
+
+    def test_contract_tensor_uses_bates_first_decision_model_and_exposes_weights(self) -> None:
         asof_date = date(2026, 3, 19)
         expiry = date(2026, 4, 17)
         chain = ChainIndex(
@@ -210,13 +232,10 @@ class StratoforgeScoringTests(unittest.TestCase):
         )
 
         entry = tensor["2026-04-17|P|600"]["base"]
-        self.assertEqual(entry["models_used"], ["Bates", "Heston"])
-        self.assertEqual(entry["model_weights"], {"Bates": 20.0, "Heston": 5.0})
+        self.assertEqual(entry["models_used"], ["Bates"])
+        self.assertEqual(entry["model_weights"], {"Bates": 1.0})
         model_values = entry["model_values"]
-        expected_weighted = (
-            model_values["Bates"] * 20.0 + model_values["Heston"] * 5.0
-        ) / 25.0
-        self.assertAlmostEqual(entry["model_value"], expected_weighted, places=6)
+        self.assertAlmostEqual(entry["model_value"], model_values["Bates"], places=6)
 
 
 if __name__ == "__main__":

@@ -6,10 +6,10 @@ import math
 from statistics import mean, pstdev
 from typing import Any
 
-from stratoforge.pricing.bates import BatesParams, bates_price
+from stratoforge.pricing.bates import BatesParams, bates_price_fixed_grid
 from stratoforge.pricing.black_scholes import option_price
 from stratoforge.pricing.calibrate import CalibrationResult, MarketQuote, calibrate_all
-from stratoforge.pricing.heston import HestonParams, heston_price
+from stratoforge.pricing.heston import HestonParams, heston_price_fixed_grid
 from stratoforge.pricing.merton_jump import MJDParams, mjd_price
 from stratoforge.pricing.variance_gamma import VGParams, vg_price
 from stratoforge.domain.contracts import ChainIndex, OptionContract
@@ -22,7 +22,7 @@ from stratoforge.surface import SSVIFitResult, fit_power_law_ssvi, ssvi_implied_
 
 
 MIN_SIGMA = 0.05
-MIN_CONSENSUS_RMSE = 0.05
+FIXED_GRID_MODEL_NAMES = ("Heston", "Bates")
 
 
 def _select_structural_models_for_consensus(
@@ -55,24 +55,22 @@ def _consensus_model_names(
     if fallback_names:
         return fallback_names
 
-    selected: list[str] = []
+    for name in ("Bates", "Heston"):
+        if name in enabled_structural_models and name in model_values:
+            return (name,)
+
+    if "BS" in model_values:
+        return ("BS",)
+
     if "SSVI" in model_values:
-        selected.append("SSVI")
-    for name in enabled_structural_models:
+        return ("SSVI",)
+
+    for name in ("Bates", "Heston", "MJD", "VG"):
         if name in model_values:
-            selected.append(name)
+            return (name,)
 
-    if not selected and "BS" in model_values:
-        selected.append("BS")
-
-    if not selected:
-        for name in ("Bates", "Heston", "MJD", "VG"):
-            if name in model_values:
-                selected.append(name)
-
-    if not selected:
-        return tuple(sorted(model_values.keys()))
-    return tuple(selected)
+    ordered = tuple(sorted(model_values.keys()))
+    return ordered[:1]
 
 
 def _consensus_model_weights(
@@ -81,43 +79,13 @@ def _consensus_model_weights(
     enabled_structural_models: tuple[str, ...],
     calibrations: dict[str, CalibrationResult],
 ) -> tuple[tuple[str, ...], tuple[float, ...]]:
+    del calibrations
     names = _consensus_model_names(
         model_values,
         enabled_structural_models=enabled_structural_models,
     )
     if not names:
         return (), ()
-
-    fallback_names = tuple(
-        name
-        for name in ("intrinsic_now", "linear_expiry_intrinsic", "mid_fallback")
-        if name in names
-    )
-    if fallback_names:
-        return fallback_names, tuple(1.0 for _ in fallback_names)
-
-    weights: list[float] = []
-    ordered_names: list[str] = []
-    for name in names:
-        if name == "SSVI":
-            ordered_names.append(name)
-            weights.append(1.0)
-            continue
-        calibration = calibrations.get(name)
-        if calibration is None:
-            if name in model_values:
-                ordered_names.append(name)
-                weights.append(1.0)
-            continue
-        ordered_names.append(name)
-        weights.append(1.0 / max(calibration.rmse, MIN_CONSENSUS_RMSE))
-
-    if ordered_names:
-        return tuple(ordered_names), tuple(weights)
-
-    if "BS" in model_values:
-        return ("BS",), (1.0,)
-
     return names, tuple(1.0 for _ in names)
 
 
@@ -433,7 +401,10 @@ def _future_model_values_for_contract(
     bates_cal = calibrations.get("Bates")
     if bates_cal is not None:
         try:
-            values["Bates"] = bates_price(
+            price_fn = bates_price_fixed_grid if "Bates" in FIXED_GRID_MODEL_NAMES else None
+            if price_fn is None:
+                raise RuntimeError("Bates pricing function is unavailable.")
+            values["Bates"] = price_fn(
                 scenario_spot,
                 contract.strike,
                 remaining_years,
@@ -448,7 +419,10 @@ def _future_model_values_for_contract(
     heston_cal = calibrations.get("Heston")
     if heston_cal is not None:
         try:
-            values["Heston"] = heston_price(
+            price_fn = heston_price_fixed_grid if "Heston" in FIXED_GRID_MODEL_NAMES else None
+            if price_fn is None:
+                raise RuntimeError("Heston pricing function is unavailable.")
+            values["Heston"] = price_fn(
                 scenario_spot,
                 contract.strike,
                 remaining_years,
@@ -794,6 +768,11 @@ def run_scored_stratoforge(
         scenarios=scenarios,
         required_pnl_at=thesis.constraints.required_pnl_at,
     )
+    decision_model_priority = [
+        name
+        for name in ("Bates", "Heston")
+        if name in enabled_structural_models
+    ]
     ranked_models_by_fit = [
         {
             "model": name,
@@ -835,15 +814,17 @@ def run_scored_stratoforge(
         "model_policy": {
             "surface_model": "SSVI" if surface_fit is not None else None,
             "fallback_model": "BS",
-            "structural_models_used_in_consensus": list(enabled_structural_models),
+            "structural_models_used_in_consensus": decision_model_priority[:1],
+            "decision_model_priority": decision_model_priority + ([] if decision_model_priority else ["BS"]),
             "structural_models_ranked_by_fit": ranked_models_by_fit,
             "consensus_rule": (
-                "Use SSVI plus fit-weighted structural models with inverse-RMSE weights; "
-                "fall back to BS if no structural model is enabled; "
+                "Use Bates as the default decision model when it is available, "
+                "fall back to Heston when Bates is unavailable, "
+                "fall back to BS when no structural model is enabled, "
                 "fall back to intrinsic or mid for expiry/path edge cases."
             ),
             "fixed_grid_pricers_available": ["Heston", "Bates"],
-            "fixed_grid_pricers_active": [],
+            "fixed_grid_pricers_active": ["Heston", "Bates"],
         },
         "surface_summary": (
             {
