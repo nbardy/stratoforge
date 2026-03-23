@@ -1,6 +1,14 @@
 """Reusable option pricing library for quotes, models, and exit proposals."""
 
-from .bates import BatesParams, bates_call, bates_price, bates_put
+from .bates import (
+    BatesParams,
+    bates_call,
+    bates_call_fixed_grid,
+    bates_price,
+    bates_price_fixed_grid,
+    bates_put,
+    bates_put_fixed_grid,
+)
 from .black_scholes import (
     bs_call,
     bs_delta_call,
@@ -12,7 +20,15 @@ from .black_scholes import (
     option_price,
 )
 from .exit import price_option_exit
-from .heston import HestonParams, heston_call, heston_price, heston_put
+from .heston import (
+    HestonParams,
+    heston_call,
+    heston_call_fixed_grid,
+    heston_price,
+    heston_price_fixed_grid,
+    heston_put,
+    heston_put_fixed_grid,
+)
 from .limits import (
     TICK_SIZE,
     LimitPriceResult,
@@ -61,8 +77,11 @@ __all__ = [
     "OptionMarketSnapshot",
     "VGParams",
     "bates_call",
+    "bates_call_fixed_grid",
     "bates_price",
+    "bates_price_fixed_grid",
     "bates_put",
+    "bates_put_fixed_grid",
     "bs_call",
     "bs_delta_call",
     "bs_delta_put",
@@ -75,8 +94,11 @@ __all__ = [
     "dte_and_time_to_expiry",
     "fetch_weekly_candidates",
     "heston_call",
+    "heston_call_fixed_grid",
     "heston_price",
+    "heston_price_fixed_grid",
     "heston_put",
+    "heston_put_fixed_grid",
     "implied_volatility_from_price",
     "limit_price",
     "limit_price_put",

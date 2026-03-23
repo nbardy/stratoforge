@@ -26,6 +26,7 @@ import cmath
 import math
 from dataclasses import dataclass
 
+import numpy as np
 from scipy.integrate import quad
 
 
@@ -133,6 +134,65 @@ def _heston_characteristic_function(
     return _heston_characteristic_function_cached(u, math.log(spot), T, r, q, params)
 
 
+def _heston_characteristic_function_vectorized(
+    u: np.ndarray,
+    log_spot: float,
+    T: float,
+    r: float,
+    q: float,
+    params: HestonParams,
+) -> np.ndarray:
+    """Vectorized Heston characteristic function for fixed-grid integration."""
+    u = np.asarray(u, dtype=np.complex128)
+    v0 = params.v0
+    theta = params.theta
+    kappa = params.kappa
+    xi = params.xi
+    rho = params.rho
+
+    u_i = 1j * u
+    rho_xi = rho * xi
+    xi_sq = xi * xi
+    common = kappa - rho_xi * u_i
+    d = np.sqrt(common * common + xi_sq * (u_i + u * u))
+    g = (common - d) / (common + d)
+
+    exp_neg_dT = np.exp(-d * T)
+    common_minus_d = common - d
+    one_minus_g = 1.0 - g
+    one_minus_g_exp_neg_dT = 1.0 - g * exp_neg_dT
+
+    c = (r - q) * u_i * T + (kappa * theta / xi_sq) * (
+        common_minus_d * T - 2.0 * np.log(one_minus_g_exp_neg_dT / one_minus_g)
+    )
+    d_term = (common_minus_d / xi_sq) * ((1.0 - exp_neg_dT) / one_minus_g_exp_neg_dT)
+    return np.exp(c + d_term * v0 + u_i * log_spot)
+
+
+def _integrate_probabilities_fixed_grid(
+    *,
+    log_spot: float,
+    log_strike: float,
+    T: float,
+    r: float,
+    q: float,
+    params: HestonParams,
+    grid_size: int,
+    upper_bound: float,
+) -> tuple[float, float]:
+    u = np.linspace(1e-6, upper_bound, grid_size, dtype=float)
+    exp_term = np.exp(-1j * u * log_strike)
+    cf_neg_i = _heston_characteristic_function_vectorized(np.array([-1j]), log_spot, T, r, q, params)[0]
+    phi_p1 = _heston_characteristic_function_vectorized(u - 1j, log_spot, T, r, q, params)
+    phi_p2 = _heston_characteristic_function_vectorized(u, log_spot, T, r, q, params)
+
+    integrand_p1 = np.real(exp_term * phi_p1 / (1j * u * cf_neg_i))
+    integrand_p2 = np.real(exp_term * phi_p2 / (1j * u))
+    p1 = 0.5 + np.trapezoid(integrand_p1, u) / math.pi
+    p2 = 0.5 + np.trapezoid(integrand_p2, u) / math.pi
+    return float(p1), float(p2)
+
+
 def heston_call(
     spot: float,
     strike: float,
@@ -178,6 +238,36 @@ def heston_call(
     return max(call_price, 0.0)
 
 
+def heston_call_fixed_grid(
+    spot: float,
+    strike: float,
+    T: float,
+    r: float,
+    params: HestonParams,
+    dividend_yield: float = 0.0,
+    *,
+    grid_size: int = 512,
+    upper_bound: float = 200.0,
+) -> float:
+    """Vectorized fixed-grid Heston call price used for fast-path benchmarking."""
+    if T <= 0:
+        return max(0.0, spot - strike)
+
+    q = dividend_yield
+    p1, p2 = _integrate_probabilities_fixed_grid(
+        log_spot=math.log(spot),
+        log_strike=math.log(strike),
+        T=T,
+        r=r,
+        q=q,
+        params=params,
+        grid_size=grid_size,
+        upper_bound=upper_bound,
+    )
+    call_price = spot * math.exp(-q * T) * p1 - strike * math.exp(-r * T) * p2
+    return max(call_price, 0.0)
+
+
 def heston_put(
     spot: float,
     strike: float,
@@ -190,6 +280,34 @@ def heston_put(
     if T <= 0:
         return max(0.0, strike - spot)
     call = heston_call(spot, strike, T, r, params, dividend_yield)
+    q = dividend_yield
+    return call - spot * math.exp(-q * T) + strike * math.exp(-r * T)
+
+
+def heston_put_fixed_grid(
+    spot: float,
+    strike: float,
+    T: float,
+    r: float,
+    params: HestonParams,
+    dividend_yield: float = 0.0,
+    *,
+    grid_size: int = 512,
+    upper_bound: float = 200.0,
+) -> float:
+    """Vectorized fixed-grid Heston put price via put-call parity."""
+    if T <= 0:
+        return max(0.0, strike - spot)
+    call = heston_call_fixed_grid(
+        spot,
+        strike,
+        T,
+        r,
+        params,
+        dividend_yield,
+        grid_size=grid_size,
+        upper_bound=upper_bound,
+    )
     q = dividend_yield
     return call - spot * math.exp(-q * T) + strike * math.exp(-r * T)
 
@@ -207,6 +325,42 @@ def heston_price(
     if right.upper() == "C":
         return heston_call(spot, strike, T, r, params, dividend_yield)
     return heston_put(spot, strike, T, r, params, dividend_yield)
+
+
+def heston_price_fixed_grid(
+    spot: float,
+    strike: float,
+    T: float,
+    r: float,
+    params: HestonParams,
+    right: str = "C",
+    dividend_yield: float = 0.0,
+    *,
+    grid_size: int = 512,
+    upper_bound: float = 200.0,
+) -> float:
+    """Dispatch to the fixed-grid Heston pricer."""
+    if right.upper() == "C":
+        return heston_call_fixed_grid(
+            spot,
+            strike,
+            T,
+            r,
+            params,
+            dividend_yield,
+            grid_size=grid_size,
+            upper_bound=upper_bound,
+        )
+    return heston_put_fixed_grid(
+        spot,
+        strike,
+        T,
+        r,
+        params,
+        dividend_yield,
+        grid_size=grid_size,
+        upper_bound=upper_bound,
+    )
 
 
 def compare_models(

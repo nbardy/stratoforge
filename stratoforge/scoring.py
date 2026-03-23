@@ -716,6 +716,14 @@ def run_scored_stratoforge(
         scenarios=scenarios,
         required_pnl_at=thesis.constraints.required_pnl_at,
     )
+    ranked_models_by_fit = [
+        {
+            "model": name,
+            "rmse": result.rmse,
+            "used_in_consensus": name in enabled_structural_models,
+        }
+        for name, result in sorted(calibrations.items(), key=lambda item: item[1].rmse)
+    ]
 
     return {
         "generated_at": date.today().isoformat(),
@@ -745,6 +753,19 @@ def run_scored_stratoforge(
                 "used_in_consensus": name in enabled_structural_models,
             }
             for name, result in calibrations.items()
+        },
+        "model_policy": {
+            "surface_model": "SSVI" if surface_fit is not None else None,
+            "fallback_model": "BS",
+            "structural_models_used_in_consensus": list(enabled_structural_models),
+            "structural_models_ranked_by_fit": ranked_models_by_fit,
+            "consensus_rule": (
+                "Use SSVI plus the enabled structural models ranked by fit; "
+                "fall back to BS if no structural model is enabled; "
+                "fall back to intrinsic or mid for expiry/path edge cases."
+            ),
+            "fixed_grid_pricers_available": ["Heston", "Bates"],
+            "fixed_grid_pricers_active": [],
         },
         "surface_summary": (
             {

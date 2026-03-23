@@ -22,12 +22,14 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import math
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from scipy.optimize import least_squares, minimize
 
 from .bates import BatesParams, bates_price
 from .black_scholes import option_price
+from .calibration_cache import CalibrationCache, CalibrationCacheEntry
 from .heston import HestonParams, heston_price
 from .merton_jump import MJDParams, mjd_price
 from .variance_gamma import VGParams, vg_price
@@ -61,6 +63,9 @@ class MarketQuote:
     weight: float = 1.0  # higher weight = more important to fit
 
 
+DEFAULT_CACHE_PATH = Path(__file__).resolve().parents[3] / "config" / "calibration_cache.json"
+
+
 def _pricing_errors(
     model_prices: list[float],
     market_prices: list[float],
@@ -84,14 +89,61 @@ def _weighted_price_residuals(
     )
 
 
+def _initial_guess_heston(
+    spot: float,
+    quotes: list[MarketQuote],
+    initial_params: HestonParams | None = None,
+) -> np.ndarray:
+    if initial_params is not None:
+        guess = np.array(
+            [
+                initial_params.v0,
+                initial_params.theta,
+                initial_params.kappa,
+                initial_params.xi,
+                initial_params.rho,
+            ],
+            dtype=float,
+        )
+    else:
+        atm_iv = max(q.market_price for q in quotes) / spot
+        guess = np.array([atm_iv**2, atm_iv**2 * 0.5, 2.0, 0.5, -0.5], dtype=float)
+    lower = np.array([0.01, 0.01, 0.1, 0.01, -0.99], dtype=float)
+    upper = np.array([10.0, 10.0, 20.0, 3.0, 0.0], dtype=float)
+    return np.clip(guess, lower + 1e-8, upper - 1e-8)
+
+
+def _result_diagnostics(result: CalibrationResult) -> dict[str, object]:
+    return {
+        "model": result.model,
+        "rmse": result.rmse,
+        "max_error": result.max_error,
+        "n_quotes": result.n_quotes,
+        "per_strike_errors": result.per_strike_errors,
+    }
+
+
+def _result_from_cache_entry(entry: CalibrationCacheEntry) -> CalibrationResult:
+    diagnostics = entry.diagnostics
+    return CalibrationResult(
+        params=entry.params,
+        rmse=float(diagnostics.get("rmse", 0.0)),
+        max_error=float(diagnostics.get("max_error", 0.0)),
+        per_strike_errors=list(diagnostics.get("per_strike_errors", [])),
+        n_quotes=int(diagnostics.get("n_quotes", len(entry.quote_slice))),
+        model=str(diagnostics.get("model", entry.key.model)),
+    )
+
+
 def calibrate_heston(
     spot: float,
     r: float,
     quotes: list[MarketQuote],
     dividend_yield: float = 0.0,
+    initial_params: HestonParams | None = None,
 ) -> CalibrationResult:
     """
-    Fit Heston params to observed option prices via L-BFGS-B.
+    Fit Heston params to observed option prices via bounded least squares.
 
     Optimizes: v0, theta, kappa, xi, rho
     Bounds enforce Feller condition and reasonable ranges.
@@ -99,36 +151,38 @@ def calibrate_heston(
     market_prices = [q.market_price for q in quotes]
     weights = [q.weight for q in quotes]
 
-    def objective(x: np.ndarray) -> float:
+    def residuals(x: np.ndarray) -> np.ndarray:
         v0, theta, kappa, xi, rho = x
         params = HestonParams(v0=v0, theta=theta, kappa=kappa, xi=xi, rho=rho)
-        model_prices = []
+        model_prices: list[float] = []
         for q in quotes:
             try:
                 p = heston_price(spot, q.strike, q.T, r, params, q.right, dividend_yield)
                 model_prices.append(p)
             except Exception:
-                return 1e10  # penalize invalid params
-        return _pricing_errors(model_prices, market_prices, weights)
+                return np.full(len(quotes), 1e5, dtype=float)
+        return _weighted_price_residuals(model_prices, market_prices, weights)
 
-    # Initial guess from ATM IV
-    atm_iv = max(q.market_price for q in quotes) / spot  # rough
-    x0 = np.array([atm_iv**2, atm_iv**2 * 0.5, 2.0, 0.5, -0.5])
+    lower_bounds = np.array([0.01, 0.01, 0.1, 0.01, -0.99], dtype=float)
+    upper_bounds = np.array([10.0, 10.0, 20.0, 3.0, 0.0], dtype=float)
+    x0 = _initial_guess_heston(spot, quotes, initial_params)
 
-    bounds = [
-        (0.01, 10.0),    # v0: variance must be positive
-        (0.01, 10.0),    # theta: long-run variance
-        (0.1, 20.0),     # kappa: mean reversion speed
-        (0.01, 3.0),     # xi: vol of vol
-        (-0.99, 0.0),    # rho: stock-vol correlation (negative for equity)
-    ]
-
-    result = minimize(objective, x0, method="L-BFGS-B", bounds=bounds,
-                      options={"maxiter": 500, "ftol": 1e-12})
+    result = least_squares(
+        residuals,
+        x0,
+        bounds=(lower_bounds, upper_bounds),
+        method="trf",
+        loss="linear",
+        f_scale=1.0,
+        max_nfev=150,
+    )
 
     fitted = HestonParams(
-        v0=result.x[0], theta=result.x[1], kappa=result.x[2],
-        xi=result.x[3], rho=result.x[4],
+        v0=float(result.x[0]),
+        theta=float(result.x[1]),
+        kappa=float(result.x[2]),
+        xi=float(result.x[3]),
+        rho=float(result.x[4]),
     )
 
     # Compute per-strike errors
@@ -156,6 +210,7 @@ def calibrate_vg(
     r: float,
     quotes: list[MarketQuote],
     dividend_yield: float = 0.0,
+    initial_params: VGParams | None = None,
 ) -> CalibrationResult:
     """Fit VG params (sigma, theta, nu) to observed option prices."""
     market_prices = [q.market_price for q in quotes]
@@ -177,13 +232,21 @@ def calibrate_vg(
         return _pricing_errors(model_prices, market_prices, weights)
 
     # Initial guess
-    x0 = np.array([0.5, -0.1, 0.2])
+    if initial_params is not None:
+        x0 = np.array([initial_params.sigma, initial_params.theta, initial_params.nu], dtype=float)
+    else:
+        x0 = np.array([0.5, -0.1, 0.2], dtype=float)
 
     bounds = [
         (0.05, 5.0),     # sigma
         (-2.0, 0.0),     # theta (negative skew for equity)
         (0.01, 2.0),     # nu
     ]
+    x0 = np.clip(
+        x0,
+        np.array([bound[0] for bound in bounds], dtype=float) + 1e-8,
+        np.array([bound[1] for bound in bounds], dtype=float) - 1e-8,
+    )
 
     result = minimize(objective, x0, method="L-BFGS-B", bounds=bounds,
                       options={"maxiter": 500, "ftol": 1e-12})
@@ -214,6 +277,7 @@ def calibrate_mjd(
     r: float,
     quotes: list[MarketQuote],
     dividend_yield: float = 0.0,
+    initial_params: MJDParams | None = None,
 ) -> CalibrationResult:
     """Fit MJD params (sigma, lam, mu_j, sigma_j) to observed option prices."""
     market_prices = [q.market_price for q in quotes]
@@ -231,7 +295,13 @@ def calibrate_mjd(
                 return 1e10
         return _pricing_errors(model_prices, market_prices, weights)
 
-    x0 = np.array([0.5, 1.0, -0.05, 0.15])
+    if initial_params is not None:
+        x0 = np.array(
+            [initial_params.sigma, initial_params.lam, initial_params.mu_j, initial_params.sigma_j],
+            dtype=float,
+        )
+    else:
+        x0 = np.array([0.5, 1.0, -0.05, 0.15], dtype=float)
 
     bounds = [
         (0.05, 5.0),     # sigma
@@ -239,6 +309,11 @@ def calibrate_mjd(
         (-0.5, 0.1),     # mu_j (mean jump, usually negative)
         (0.01, 1.0),     # sigma_j (jump vol)
     ]
+    x0 = np.clip(
+        x0,
+        np.array([bound[0] for bound in bounds], dtype=float) + 1e-8,
+        np.array([bound[1] for bound in bounds], dtype=float) - 1e-8,
+    )
 
     result = minimize(objective, x0, method="L-BFGS-B", bounds=bounds,
                       options={"maxiter": 500, "ftol": 1e-12})
@@ -272,6 +347,7 @@ def calibrate_bates(
     r: float,
     quotes: list[MarketQuote],
     dividend_yield: float = 0.0,
+    initial_params: BatesParams | None = None,
 ) -> CalibrationResult:
     """Fit Bates params with least-squares on weighted price residuals."""
     market_prices = [q.market_price for q in quotes]
@@ -299,17 +375,32 @@ def calibrate_bates(
                 return np.full(len(quotes), 1e5, dtype=float)
         return _weighted_price_residuals(model_prices, market_prices, weights)
 
-    atm_iv = max(q.market_price for q in quotes) / spot
-    x0 = np.array([
-        atm_iv**2,
-        atm_iv**2 * 0.75,
-        2.0,
-        0.5,
-        -0.5,
-        0.75,
-        -0.05,
-        0.12,
-    ])
+    if initial_params is not None:
+        x0 = np.array(
+            [
+                initial_params.v0,
+                initial_params.theta,
+                initial_params.kappa,
+                initial_params.xi,
+                initial_params.rho,
+                initial_params.lam,
+                initial_params.mu_j,
+                initial_params.sigma_j,
+            ],
+            dtype=float,
+        )
+    else:
+        atm_iv = max(q.market_price for q in quotes) / spot
+        x0 = np.array([
+            atm_iv**2,
+            atm_iv**2 * 0.75,
+            2.0,
+            0.5,
+            -0.5,
+            0.75,
+            -0.05,
+            0.12,
+        ], dtype=float)
     lower_bounds = np.array([0.01, 0.01, 0.1, 0.01, -0.99, 0.0, -0.5, 0.01])
     upper_bounds = np.array([10.0, 10.0, 20.0, 3.0, 0.0, 10.0, 0.1, 1.0])
     x0 = np.clip(x0, lower_bounds + 1e-8, upper_bounds - 1e-8)
@@ -362,6 +453,8 @@ def calibrate_all(
     r: float,
     quotes: list[MarketQuote],
     dividend_yield: float = 0.0,
+    cache_path: str | Path | None = DEFAULT_CACHE_PATH,
+    use_cache: bool = True,
 ) -> dict[str, CalibrationResult]:
     """Calibrate all supported structural models and return results keyed by model name."""
     tasks = [
@@ -370,32 +463,93 @@ def calibrate_all(
         ("MJD", calibrate_mjd),
         ("Bates", calibrate_bates),
     ]
-    if len(tasks) <= 1:
-        return {
-            name: calibrator(spot, r, quotes, dividend_yield)
-            for name, calibrator in tasks
-        }
+    results: dict[str, CalibrationResult] = {}
+    cache = CalibrationCache.load(cache_path) if use_cache and cache_path is not None and Path(cache_path).exists() else (
+        CalibrationCache(cache_path) if use_cache and cache_path is not None else None
+    )
+    pending_tasks: list[tuple[str, object, object | None, object | None]] = []
 
-    max_workers = min(len(tasks), os.cpu_count() or 1)
-    if max_workers <= 1:
-        results: dict[str, CalibrationResult] = {}
-        for name, calibrator in tasks:
-            try:
-                results[name] = calibrator(spot, r, quotes, dividend_yield)
-            except Exception as e:
-                print(f"  {name} calibration failed: {e}")
+    for name, calibrator in tasks:
+        cache_key = (
+            cache.make_key(
+                model=name,
+                spot=spot,
+                risk_free_rate=r,
+                dividend_yield=dividend_yield,
+                quotes=quotes,
+            )
+            if cache is not None
+            else None
+        )
+        if cache is not None and cache_key is not None:
+            cached_entry = cache.get(cache_key)
+            if cached_entry is not None:
+                results[name] = _result_from_cache_entry(cached_entry)
+                continue
+            warm_entry = cache.latest_for_model(name)
+            initial_params = warm_entry.params if warm_entry is not None else None
+        else:
+            initial_params = None
+        pending_tasks.append((name, calibrator, cache_key, initial_params))
+
+    if not pending_tasks:
         return results
 
-    results: dict[str, CalibrationResult] = {}
-    with ProcessPoolExecutor(max_workers=max_workers) as executor:
-        future_map = {
-            executor.submit(calibrator, spot, r, quotes, dividend_yield): name
-            for name, calibrator in tasks
-        }
-        for future in as_completed(future_map):
-            name = future_map[future]
+    if len(pending_tasks) <= 1:
+        name, calibrator, cache_key, initial_params = pending_tasks[0]
+        try:
+            result = calibrator(spot, r, quotes, dividend_yield, initial_params)
+            results[name] = result
+            if cache is not None and cache_key is not None:
+                cache.put(
+                    key=cache_key,
+                    params=result.params,
+                    diagnostics=_result_diagnostics(result),
+                    quotes=quotes,
+                )
+                cache.save()
+        except Exception as e:
+            print(f"  {name} calibration failed: {e}")
+        return results
+
+    max_workers = min(len(pending_tasks), os.cpu_count() or 1)
+    if max_workers <= 1:
+        for name, calibrator, cache_key, initial_params in pending_tasks:
             try:
-                results[name] = future.result()
+                result = calibrator(spot, r, quotes, dividend_yield, initial_params)
+                results[name] = result
+                if cache is not None and cache_key is not None:
+                    cache.put(
+                        key=cache_key,
+                        params=result.params,
+                        diagnostics=_result_diagnostics(result),
+                        quotes=quotes,
+                    )
             except Exception as e:
                 print(f"  {name} calibration failed: {e}")
+        if cache is not None and cache_path is not None:
+            cache.save()
+        return results
+
+    with ProcessPoolExecutor(max_workers=max_workers) as executor:
+        future_map = {
+            executor.submit(calibrator, spot, r, quotes, dividend_yield, initial_params): (name, cache_key)
+            for name, calibrator, cache_key, initial_params in pending_tasks
+        }
+        for future in as_completed(future_map):
+            name, cache_key = future_map[future]
+            try:
+                result = future.result()
+                results[name] = result
+                if cache is not None and cache_key is not None:
+                    cache.put(
+                        key=cache_key,
+                        params=result.params,
+                        diagnostics=_result_diagnostics(result),
+                        quotes=quotes,
+                    )
+            except Exception as e:
+                print(f"  {name} calibration failed: {e}")
+    if cache is not None and cache_path is not None:
+        cache.save()
     return results
