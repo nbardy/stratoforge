@@ -137,7 +137,8 @@ class SSVITests(unittest.TestCase):
         )
 
         entry = tensor[f"{expiry.isoformat()}|P|100"]["base"]
-        self.assertIn("SSVI", entry["models_used"])
+        self.assertIn("SSVI", entry["model_values"])
+        self.assertEqual(entry["models_used"], ["BS"])
 
 
 if __name__ == "__main__":
